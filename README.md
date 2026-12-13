@@ -1,7 +1,17 @@
-# Виртуальный патчкорд
+# Virtual Patchcord
 
-Нативное приложение для macOS (SwiftUI, Universal): соединяет от 2 до 5 виртуальных L2-адаптеров
-в изолированную сеть для Art-Net, sACN и др. Адаптеры живут только пока открыто приложение.
+![Virtual Patchcord: сценические лучи в фирменной палитре LIHOX](assets/virtual-patchcord-hero.png)
+
+**Виртуальный Ethernet-патчкорд для macOS.** Соединяет от 2 до 5 виртуальных L2-адаптеров в изолированную сеть для Art-Net, sACN и других задач на одном Mac. Адаптеры живут, пока открыто приложение.
+
+**[Скачать DMG](https://github.com/Lihox/VirtualPatchcord/releases/latest/download/VirtualPatchcord-1.0.0.dmg)** · [Релиз и исходники](https://github.com/Lihox/VirtualPatchcord/releases/tag/v1.0.0) · [Telegram: @dj_lihox](https://t.me/dj_lihox)
+
+## Установка
+
+1. Откройте DMG и перетащите Virtual Patchcord в папку Applications.
+2. Запустите приложение, выберите профиль и нажмите «Подключить». Для создания виртуальных интерфейсов macOS запросит права администратора.
+
+Сборка универсальная (Apple Silicon и Intel), минимальная версия системы в сборке — macOS 13. Приложение собрано с подписью ad-hoc; у него нет подписи Developer ID и нотариализации Apple. Gatekeeper может не разрешить обычный запуск. Не отключайте системные настройки безопасности ради установки.
 
 ## Сборка и проверка
 
@@ -10,8 +20,6 @@
 ./test.sh               # юнит-тесты (swift-testing из Command Line Tools)
 sudo ./tools/live_test.sh   # боевая проверка feth/bridge и автоочистки (нужен пароль)
 ```
-
-Первый запуск неподписанного приложения: правый клик → «Открыть».
 
 ## Как выделяются интерфейсы
 
@@ -56,3 +64,7 @@ sudo ./tools/live_test.sh   # боевая проверка feth/bridge и ав�
 
 - Автор проекта: [LIHOX (@Lihox)](https://github.com/Lihox).
 - Claude (Anthropic), ИИ-соавтор: помощь в разработке.
+
+## Контакты
+
+Telegram: [@dj_lihox](https://t.me/dj_lihox)
