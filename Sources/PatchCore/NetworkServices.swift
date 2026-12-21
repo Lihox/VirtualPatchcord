@@ -7,8 +7,18 @@ import SystemConfiguration
 public protocol NetworkServiceManager {
     /// Возвращает id созданной службы или nil.
     func create(bsd: String, name: String, ip: String, mask: String) -> String?
+    func create(bsd: String, name: String, ip: String, mask: String, id: UUID) -> String?
     /// Удаляет все службы с префиксом `ServiceNaming.prefix`; возвращает их число.
     @discardableResult func removeAll() -> Int
+    func remove(ids: [String]) -> Bool
+}
+
+public extension NetworkServiceManager {
+    func create(bsd: String, name: String, ip: String, mask: String, id: UUID) -> String? {
+        create(bsd: bsd, name: name, ip: ip, mask: mask)
+    }
+
+    func remove(ids: [String]) -> Bool { removeAll() >= ids.count }
 }
 
 public enum ServiceNaming {
@@ -46,11 +56,15 @@ public final class SCServiceManager: NetworkServiceManager {
     }
 
     public func create(bsd: String, name: String, ip: String, mask: String) -> String? {
+        create(bsd: bsd, name: name, ip: ip, mask: mask, id: UUID())
+    }
+
+    public func create(bsd: String, name: String, ip: String, mask: String, id: UUID) -> String? {
         backupOnce()
         guard let p = open() else { log("Служба \(bsd): не удалось открыть настройки сети"); return nil }
         defer { SCPreferencesUnlock(p) }
         guard let set = currentSet(p) else { log("Служба \(bsd): нет текущего набора сетей"); return nil }
-        let sid = UUID().uuidString
+        let sid = id.uuidString
         let service: [String: Any] = [
             "UserDefinedName": name,
             "Interface": ["DeviceName": bsd, "Hardware": "Ethernet", "Type": "Ethernet", "UserDefinedName": name],
@@ -73,25 +87,39 @@ public final class SCServiceManager: NetworkServiceManager {
 
     @discardableResult
     public func removeAll() -> Int {
-        guard let p = open() else { return 0 }
+        removeMatching { _, service in
+            (service["UserDefinedName"] as? String)?.hasPrefix(ServiceNaming.prefix) == true
+        } ?? 0
+    }
+
+    public func remove(ids: [String]) -> Bool {
+        guard !ids.isEmpty else { return true }
+        guard ids.allSatisfy({ UUID(uuidString: $0) != nil }) else { return false }
+        return removeMatching { id, _ in ids.contains(id) } != nil
+    }
+
+    private func removeMatching(_ matches: (String, [String: Any]) -> Bool) -> Int? {
+        guard let p = open() else { return nil }
         defer { SCPreferencesUnlock(p) }
-        guard let services = SCPreferencesGetValue(p, "NetworkServices" as CFString) as? [String: [String: Any]] else { return 0 }
-        let ours = services.filter { ($0.value["UserDefinedName"] as? String)?.hasPrefix(ServiceNaming.prefix) == true }.map(\.key)
+        guard let services = SCPreferencesGetValue(p, "NetworkServices" as CFString) as? [String: [String: Any]] else { return nil }
+        let ours = services.filter { matches($0.key, $0.value) }.map(\.key)
         guard !ours.isEmpty else { return 0 }
         let sets = (SCPreferencesGetValue(p, "Sets" as CFString) as? [String: Any]) ?? [:]
         for sid in ours {
             for setID in sets.keys {
-                _ = SCPreferencesPathRemoveValue(p, "/Sets/\(setID)/Network/Service/\(sid)" as CFString)
+                let linkPath = "/Sets/\(setID)/Network/Service/\(sid)" as CFString
+                if SCPreferencesPathGetLink(p, linkPath) != nil,
+                   !SCPreferencesPathRemoveValue(p, linkPath) { return nil }
                 let orderPath = "/Sets/\(setID)/Network/Global/IPv4" as CFString
                 if var g = SCPreferencesPathGetValue(p, orderPath) as? [String: Any], var o = g["ServiceOrder"] as? [String] {
                     o.removeAll { $0 == sid }; g["ServiceOrder"] = o
-                    _ = SCPreferencesPathSetValue(p, orderPath, g as CFDictionary)
+                    guard SCPreferencesPathSetValue(p, orderPath, g as CFDictionary) else { return nil }
                 }
             }
-            _ = SCPreferencesPathRemoveValue(p, "/NetworkServices/\(sid)" as CFString)
+            guard SCPreferencesPathRemoveValue(p, "/NetworkServices/\(sid)" as CFString) else { return nil }
         }
         if commit(p) { log("Сетевые службы патчкорда удалены: \(ours.count)"); return ours.count }
         log("Не удалось удалить сетевые службы (\(SCErrorString(SCError())))")
-        return 0
+        return nil
     }
 }

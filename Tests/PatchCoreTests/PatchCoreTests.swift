@@ -5,14 +5,35 @@ import Testing
 final class FakeRunner: CommandRunner {
     var calls = [[String]]()
     var counter = 100
+    var listedInterfaces = ""
     var failOn: (([String]) -> Bool)?
     func run(_ argv: [String]) -> (status: Int32, out: String) {
         calls.append(argv)
         if failOn?(argv) == true { return (1, "boom") }
+        if argv == [Cmd.ifconfig, "-l"] { return (0, listedInterfaces) }
         if argv.count == 3, argv[2] == "create" { counter += 1; return (0, "\(argv[1])\(counter)\n") }
         return (0, "")
     }
     func lines() -> [String] { calls.map { $0.dropFirst().joined(separator: " ") } }
+}
+
+final class FakeBridgeRunner: CommandRunner {
+    var calls = [[String]]()
+    var counter = 0
+    var member = false
+    var failDetach = false
+    var failAttach = false
+    func run(_ argv: [String]) -> (status: Int32, out: String) {
+        calls.append(argv)
+        if argv.count == 3 && argv[2] == "create" { counter += 1; return (0, "\(argv[1])\(counter)") }
+        if argv.contains("addm") && argv.last == "en7" {
+            member = true
+            if failAttach { return (1, "error") }
+        }
+        if argv.contains("deletem") { if failDetach { return (1, "error") }; member = false }
+        if argv.count == 2 && argv[1].hasPrefix("bridge") { return (0, member ? "member: en7 flags=3" : "") }
+        return (0, "")
+    }
 }
 
 @Suite struct ValidationTests {
@@ -132,13 +153,67 @@ final class FakeRunner: CommandRunner {
         #expect(r.lines().contains("-n add -net 239.255.0.0/16 -interface feth101"))
     }
 
+    @Test func physicalRequestFailsClosedWithoutChangingExistingSession() throws {
+        let r = FakeRunner(); let e = SessionEngine(runner: r)
+        try e.apply(request(2))
+        let previous = e.ifaces
+        r.calls.removeAll()
+        var req = request(2)
+        req.physicalEthernet = PhysicalEthernet(name: "Ethernet", bsdName: "en7", registryID: 1)
+        #expect(throws: EngineError.self) { try e.apply(req) }
+        #expect(e.ifaces == previous)
+        #expect(r.calls.isEmpty)
+    }
+
+    @Test func physicalBridgeDetachAndRetry() throws {
+        let r = FakeBridgeRunner()
+        var saved = SessionInterfaces()
+        let e = SessionEngine(runner: r, validateEthernet: { _, _ in nil }, journal: { saved = $0 }, sameDevice: { _ in true })
+        var req = request(2); req.physicalEthernet = PhysicalEthernet(name: "Ethernet", bsdName: "en7", registryID: 1)
+        try e.apply(req)
+        #expect(e.ifaces.clients.count == 2 && e.ifaces.ports.count == 2 && r.member)
+        #expect(saved.physicalEthernet == req.physicalEthernet)
+        r.failDetach = true
+        #expect(!e.teardown())
+        #expect(e.ifaces.physicalEthernet != nil && saved.physicalEthernet != nil)
+        r.failDetach = false
+        #expect(e.detachEthernet())
+        #expect(!r.member && e.ifaces.clients.count == 2 && saved.physicalEthernet == nil)
+        #expect(e.teardown())
+        #expect(!r.calls.contains { $0.count > 2 && $0[1] == "en7" })
+    }
+
+    @Test func physicalBridgeRollsBackAfterPartialAttach() {
+        let r = FakeBridgeRunner(); r.failAttach = true
+        let e = SessionEngine(runner: r, validateEthernet: { _, _ in nil }, journal: { _ in }, sameDevice: { _ in true })
+        var req = request(2); req.physicalEthernet = PhysicalEthernet(name: "Ethernet", bsdName: "en7", registryID: 1)
+        #expect(throws: EngineError.self) { try e.apply(req) }
+        #expect(!r.member && e.ifaces.all.isEmpty)
+        #expect(r.calls.contains { $0.contains("deletem") })
+    }
+
+    @Test func recoveryRefusesReusedVirtualName() {
+        let listing = FakeRunner()
+        listing.listedInterfaces = "feth7"
+        let engine = SessionEngine(runner: listing, identity: { _ in
+            OwnedInterface(index: 12, mac: "02:00:00:00:00:12")
+        })
+        var saved = SessionInterfaces()
+        saved.clients = ["feth7"]
+        saved.ownership = ["feth7": OwnedInterface(index: 11, mac: "02:00:00:00:00:12")]
+        engine.restore(saved)
+        #expect(!engine.teardown())
+        #expect(engine.ifaces == saved)
+        #expect(listing.calls == [[Cmd.ifconfig, "-l"]])
+    }
+
     @Test func cleanupRefusesForeignNames() {
         #expect(Admin.cleanupCommand(helper: "/x", ifaces: ["feth1", "en0"], routeIface: nil) == nil)
         #expect(Admin.cleanupCommand(helper: "/x", ifaces: ["feth1; reboot"], routeIface: nil) == nil)
         #expect(Admin.cleanupCommand(helper: "/x", ifaces: ["feth1", "bridge0"], routeIface: "feth1") != nil)
         let r = FakeRunner()
         SessionEngine.destroy(names: ["en0", "feth9"], routeIface: nil, runner: r)
-        #expect(r.calls == [[Cmd.ifconfig, "feth9", "destroy"]])
+        #expect(r.calls.filter { $0.last == "destroy" } == [[Cmd.ifconfig, "feth9", "destroy"]])
     }
 }
 
@@ -165,14 +240,18 @@ final class FakeRunner: CommandRunner {
         let s = ProfileStore(url: url)
         #expect(s.load().count == 3)
         var p = Profile.presets; p[0].name = "X"
+        #expect(p[0].physicalEthernetEnabled == nil)
+        p[1].physicalEthernetEnabled = true
         try s.save(p)
         #expect(s.load()[0].name == "X")
+        #expect(s.load()[1].physicalEthernetEnabled == true)
         try Data("{broken".utf8).write(to: url)
         #expect(s.load().count == 3)
         let exp = url.deletingLastPathComponent().appendingPathComponent("e.json")
         try ProfileStore.export(p[1], to: exp)
         let imp = try ProfileStore.importProfile(from: exp)
         #expect(imp.name == p[1].name && imp.id != p[1].id)
+        #expect(imp.physicalEthernetEnabled == nil)
     }
 
     @Test func monitorSeesLoopback() {

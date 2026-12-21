@@ -13,6 +13,9 @@ func onSignal(_ s: Int32) { stopRequested = 1 }
 let args = CommandLine.arguments
 let statePath = SessionState.statePath
 let logPath = SessionState.logPath
+let journalPath = "/var/run/virtualpatchcord-physical.json"
+struct RecoveryJournal: Codable { let boot: Int; let ifaces: SessionInterfaces }
+
 
 func timestamp() -> String {
     let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f.string(from: Date())
@@ -30,8 +33,15 @@ func value(after flag: String) -> String? {
 
 guard geteuid() == 0 else { FileHandle.standardError.write(Data("Нужны права root\n".utf8)); exit(2) }
 
+// Один root-журнал на все экземпляры; старый cleanup не должен обходить его.
+let recoveryLock = open("/var/run/virtualpatchcord-physical.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+guard recoveryLock >= 0, flock(recoveryLock, LOCK_EX | LOCK_NB) == 0 else { exit(1) }
+
 // MARK: очистка осиротевших интерфейсов
 if let i = args.firstIndex(of: "--cleanup") {
+    guard access(journalPath, F_OK) != 0 else {
+        FileHandle.standardError.write(Data("Требуется восстановление Ethernet через helper\n".utf8)); exit(1)
+    }
     var names = [String](), route: String?
     var j = i + 1
     while j < args.count {
@@ -75,8 +85,35 @@ func writeState() {
 }
 
 let serviceManager = SCServiceManager(log: logLine)
-serviceManager.removeAll()   // остатки служб от аварийно завершённой сессии
-let engine = SessionEngine(runner: SystemRunner(), services: serviceManager, log: logLine)
+func saveJournal(_ ifaces: SessionInterfaces) throws {
+    if ifaces.all.isEmpty && ifaces.physicalEthernet == nil {
+        if unlink(journalPath) != 0 && errno != ENOENT { throw EngineError(description: "Не удалось удалить журнал") }
+        return
+    }
+    let data = try JSONEncoder().encode(RecoveryJournal(boot: SessionState.bootTime(), ifaces: ifaces))
+    try data.write(to: URL(fileURLWithPath: journalPath), options: .atomic)
+    guard chmod(journalPath, 0o600) == 0 else { throw EngineError(description: "Не удалось защитить журнал") }
+}
+let engine = SessionEngine(runner: SystemRunner(), services: serviceManager, log: logLine, journal: saveJournal,
+                           identity: OwnedInterface.read)
+var journalStat = stat()
+if lstat(journalPath, &journalStat) == 0 {
+    guard (journalStat.st_mode & S_IFMT) == S_IFREG, journalStat.st_uid == 0,
+          journalStat.st_mode & 0o077 == 0,
+          let data = FileManager.default.contents(atPath: journalPath),
+          let saved = try? JSONDecoder().decode(RecoveryJournal.self, from: data) else {
+        logLine("Недостоверный журнал восстановления"); exit(1)
+    }
+    if saved.boot == SessionState.bootTime() {
+        engine.restore(saved.ifaces)
+        guard engine.teardown() else {
+            logLine("Восстановление не завершено: принадлежность или очистка не подтверждена; журнал сохранён")
+            exit(1)
+        }
+    } else {
+        guard serviceManager.remove(ids: saved.ifaces.services), unlink(journalPath) == 0 else { exit(1) }
+    }
+} else if errno != ENOENT { exit(1) }
 logLine("Сторож запущен (pid \(getpid())), слежу за GUI pid \(guiPid)")
 writeState()
 
@@ -97,7 +134,11 @@ func handle(_ line: Data) {
         }
     case .teardown:
         logLine("Разрываю патчкорд")
-        engine.teardown(); state.status = "idle"; state.message = ""
+        if engine.teardown() { state.status = "idle"; state.message = "" }
+        else { state.status = "error"; state.message = "Не удалось проверить очистку сессии" }
+    case .detachEthernet:
+        if engine.detachEthernet() { state.status = "ready"; state.message = "" }
+        else { state.status = "error"; state.message = "Не удалось проверить отсоединение Ethernet" }
     case .shutdown:
         stopRequested = 1
     }
@@ -129,9 +170,10 @@ loop: while stopRequested == 0 {
     }
 }
 
-engine.teardown()
-logLine("Сторож завершён")
+let cleaned = engine.teardown()
+if !cleaned { state.status = "error"; state.message = "Не удалось проверить очистку сессии"; state.ifaces = engine.ifaces; writeState() }
+logLine(cleaned ? "Сторож завершён" : "Очистка не завершена")
 close(fd)
 unlink(fifoPath)
-unlink(statePath)
-exit(0)
+if cleaned { unlink(statePath) }
+exit(cleaned ? 0 : 1)

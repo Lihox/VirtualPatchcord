@@ -30,6 +30,8 @@ public struct Profile: Codable, Equatable, Identifiable {
     public var adapters: [AdapterConfig]
     /// Маршрут sACN-мультикаста 239.255.0.0/16 на адаптер №1 на время сессии.
     public var bindMulticastToFirst: Bool
+    // nil сохраняет совместимость с профилями 1.0.0. Сам порт в JSON не хранится.
+    public var physicalEthernetEnabled: Bool?
 
     public init(id: UUID = UUID(), name: String, adapters: [AdapterConfig], bindMulticastToFirst: Bool = false) {
         self.id = id; self.name = name; self.adapters = adapters; self.bindMulticastToFirst = bindMulticastToFirst
@@ -61,6 +63,7 @@ public struct Profile: Codable, Equatable, Identifiable {
     public func copy(named newName: String) -> Profile {
         var p = self
         p.id = UUID(); p.name = newName
+        p.physicalEthernetEnabled = nil
         p.adapters = adapters.map { var a = $0; a.id = UUID(); return a }
         return p
     }

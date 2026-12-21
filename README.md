@@ -4,7 +4,7 @@
 
 **Виртуальный Ethernet-патчкорд для macOS.** Соединяет от 2 до 5 виртуальных L2-адаптеров в изолированную сеть для Art-Net, sACN и других задач на одном Mac. Адаптеры живут, пока открыто приложение.
 
-**[Скачать DMG](https://github.com/Lihox/VirtualPatchcord/releases/latest/download/VirtualPatchcord-1.0.0.dmg)** · [Релиз и исходники](https://github.com/Lihox/VirtualPatchcord/releases/tag/v1.0.0) · [Telegram: @dj_lihox](https://t.me/dj_lihox)
+**[Скачать DMG](https://github.com/Lihox/VirtualPatchcord/releases/download/v1.1.0/VirtualPatchcord-1.1.0.dmg)** · [Релиз и исходники](https://github.com/Lihox/VirtualPatchcord/releases/tag/v1.1.0) · [Telegram: @dj_lihox](https://t.me/dj_lihox)
 
 ## Установка
 

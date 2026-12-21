@@ -7,7 +7,9 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     @Published var profiles: [Profile] { didSet { try? store.save(profiles) } }
-    @Published var selected: UUID?
+    @Published var selected: UUID? {
+        didSet { if selected != oldValue { selectedEthernet = nil } }
+    }
     /// Профиль в том виде, как он сейчас применён к системе.
     @Published var applied: Profile?
     @Published var state: SessionState?
@@ -16,6 +18,10 @@ final class AppModel: ObservableObject {
     @Published var log: [String] = []
     @Published var busy = false
     @Published var message: String?
+    @Published var ethernetPorts: [PhysicalEthernet] = []
+    @Published var ethernetLinks: [UInt64: PhysicalEthernet.Link] = [:]
+    @Published var ethernetRejections: [UInt64: String] = [:]
+    @Published var selectedEthernet: PhysicalEthernet?
 
     let daemon = SessionDaemonManager()
     private let store = ProfileStore()
@@ -30,7 +36,7 @@ final class AppModel: ObservableObject {
     }
 
     var selectedIndex: Int? { profiles.firstIndex { $0.id == selected } }
-    var isConnected: Bool { applied != nil && state?.status == "ready" }
+    var isConnected: Bool { applied != nil && state?.ifaces.clients.isEmpty == false }
     var helperAlive: Bool { daemon.helperAlive() }
     var isDirty: Bool { isConnected && applied != selectedIndex.map { profiles[$0] } }
 
@@ -107,6 +113,22 @@ final class AppModel: ObservableObject {
         guard let i = selectedIndex, !busy else { return }
         let p = profiles[i]
         guard Validation.issues(p).isEmpty else { message = "Исправьте ошибки в настройках адаптеров"; return }
+        var physicalEthernet: PhysicalEthernet?
+        if !isConnected, p.physicalEthernetEnabled == true {
+            guard let port = selectedEthernet else { message = "Выберите проводной Ethernet для этого запуска"; return }
+            if let reason = ethernetRejections[port.id] { message = reason; return }
+            let alert = NSAlert()
+            alert.messageText = "Подключить Ethernet?"
+            alert.informativeText = "L2-трафик профиля станет виден в сегменте \(port.name) (\(port.bsdName))."
+            alert.addButton(withTitle: "Подключить Ethernet")
+            alert.addButton(withTitle: "Отмена")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            physicalEthernet = port
+            selectedEthernet = nil
+        } else if state?.ifaces.physicalEthernet != nil {
+            message = "Сначала отсоедините Ethernet, чтобы применить изменения"
+            return
+        }
         busy = true; message = nil
         note("Подключение виртуального патчкорда: \(p.name)")
         // Диалог пароля — из основного потока (NSAppleScript); ожидание и команды — в фоне.
@@ -115,8 +137,8 @@ final class AppModel: ObservableObject {
             if let e = daemon.launchHelper() { busy = false; message = e; note("Ошибка: \(e)"); return }
             launched = true
         }
-        DispatchQueue.global().async { [self] in
-            let err = daemon.connect(p, launched: launched)
+        DispatchQueue.global().async { [self, launched, physicalEthernet] in
+            let err = daemon.connect(p, launched: launched, physicalEthernet: physicalEthernet)
             DispatchQueue.main.async {
                 self.busy = false
                 if let err { self.message = err; self.note("Ошибка: \(err)") } else { self.applied = p; self.note("Патчкорд подключён") }
@@ -131,10 +153,41 @@ final class AppModel: ObservableObject {
         DispatchQueue.global().async { [self] in
             let err = daemon.disconnect()
             DispatchQueue.main.async {
-                self.busy = false; self.applied = nil
+                self.busy = false
                 self.message = err
-                self.note("Патчкорд разомкнут")
+                if let err { self.note("Ошибка отключения: \(err)") }
+                else { self.applied = nil; self.note("Патчкорд разомкнут") }
                 self.tick()
+            }
+        }
+    }
+
+    func detachEthernet() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global().async { [self] in
+            let error = daemon.detachEthernet()
+            DispatchQueue.main.async {
+                self.busy = false
+                self.message = error
+                self.tick()
+            }
+        }
+    }
+
+    func checkEthernetPorts() {
+        guard let i = selectedIndex else { return }
+        let profile = profiles[i]
+        DispatchQueue.global().async { [weak self] in
+            let ports = PhysicalEthernet.discover()
+            let rejections = Dictionary(uniqueKeysWithValues: ports.compactMap { port in
+                PhysicalEthernet.rejection(selected: port, requiredMTUs: profile.adapters.map(\.mtu))
+                    .map { (port.id, $0) }
+            })
+            DispatchQueue.main.async {
+                guard self?.selected == profile.id else { return }
+                self?.ethernetPorts = ports
+                self?.ethernetRejections = rejections
             }
         }
     }
@@ -147,15 +200,22 @@ final class AppModel: ObservableObject {
             let all = InterfaceMonitor.read()
             let names = Set((st?.ifaces.clients ?? []))
             let mine = all.filter { names.contains($0.key) }
+            let ports = PhysicalEthernet.discover()
+            let links = Dictionary(uniqueKeysWithValues: ports.map { ($0.id, $0.status().link) })
             let newLog = readLogTail()
             DispatchQueue.main.async {
                 self.state = st
                 self.stats = mine
+                self.ethernetPorts = ports
+                self.ethernetLinks = links
+                if let selected = self.selectedEthernet, !ports.contains(where: { $0.id == selected.id }) {
+                    self.selectedEthernet = nil
+                }
                 let total = mine.values.reduce(0) { $0 + $1.rxPackets + $1.txPackets }
                 self.trafficActive = total != self.lastTotal; self.lastTotal = total
                 self.log += newLog
                 if self.log.count > 500 { self.log.removeFirst(self.log.count - 500) }
-                if st == nil || st?.status != "ready", self.applied != nil, !self.busy { self.applied = nil }
+                if st?.ifaces.clients.isEmpty != false, self.applied != nil, !self.busy { self.applied = nil }
             }
         }
     }

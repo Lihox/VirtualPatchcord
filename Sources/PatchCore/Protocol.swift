@@ -21,23 +21,25 @@ public struct HelperAdapter: Codable, Equatable {
 }
 
 public struct HelperRequest: Codable, Equatable {
-    public enum Command: String, Codable { case apply, teardown, shutdown }
+    public enum Command: String, Codable { case apply, teardown, shutdown, detachEthernet }
     public var cmd: Command
     public var seq: Int
     public var adapters: [HelperAdapter]
     public var multicastToFirst: Bool
+    public var physicalEthernet: PhysicalEthernet?
 
-    public init(cmd: Command, seq: Int, adapters: [HelperAdapter] = [], multicastToFirst: Bool = false) {
-        self.cmd = cmd; self.seq = seq; self.adapters = adapters; self.multicastToFirst = multicastToFirst
+    public init(cmd: Command, seq: Int, adapters: [HelperAdapter] = [], multicastToFirst: Bool = false, physicalEthernet: PhysicalEthernet? = nil) {
+        self.cmd = cmd; self.seq = seq; self.adapters = adapters; self.multicastToFirst = multicastToFirst; self.physicalEthernet = physicalEthernet
     }
 
-    public init(apply p: Profile, seq: Int) {
-        self.init(cmd: .apply, seq: seq, adapters: p.adapters.map(HelperAdapter.init), multicastToFirst: p.bindMulticastToFirst)
+    public init(apply p: Profile, seq: Int, physicalEthernet: PhysicalEthernet? = nil) {
+        self.init(cmd: .apply, seq: seq, adapters: p.adapters.map(HelperAdapter.init), multicastToFirst: p.bindMulticastToFirst, physicalEthernet: physicalEthernet)
     }
 
     /// Повторная проверка на стороне root: nil — запрос безопасен.
     public func validationError() -> String? {
         guard cmd == .apply else { return nil }
+        if let p = physicalEthernet, (p.bsdName.range(of: "^en[0-9]{1,6}$", options: .regularExpression) == nil || p.registryID == 0) { return "Некорректный Ethernet" }
         guard (Profile.minAdapters...Profile.maxAdapters).contains(adapters.count) else { return "Число адаптеров должно быть от 2 до 5" }
         var ips = Set<UInt32>(), macs = Set<String>()
         for a in adapters {
@@ -59,9 +61,35 @@ public struct SessionInterfaces: Codable, Equatable {
     public var ports: [String] = []
     public var bridge: String?
     public var multicastRouteIface: String?
+    public var physicalEthernet: PhysicalEthernet?
+    public var ownership: [String: OwnedInterface]?
     public var services: [String] = []   // id созданных сетевых служб
     public init() {}
     public var all: [String] { clients + ports + (bridge.map { [$0] } ?? []) }
+}
+
+public struct OwnedInterface: Codable, Equatable {
+    public let index: UInt32
+    public let mac: String
+
+    public init(index: UInt32, mac: String) {
+        self.index = index
+        self.mac = mac
+    }
+
+    public static func read(_ name: String) -> Self? {
+        let index = if_nametoindex(name)
+        guard index != 0 else { return nil }
+        let result = SystemRunner().run([Cmd.ifconfig, name])
+        guard result.status == 0, if_nametoindex(name) == index else { return nil }
+        for line in result.out.split(whereSeparator: \.isNewline) {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            if fields.count == 2, fields[0] == "ether", Validation.macError(String(fields[1])) == nil {
+                return Self(index: index, mac: String(fields[1]).lowercased())
+            }
+        }
+        return nil
+    }
 }
 
 /// Состояние сессии: root-helper пишет его в /tmp/virtualpatchcord_state.json, GUI читает.

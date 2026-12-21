@@ -68,15 +68,16 @@ final class SessionDaemonManager {
     }
 
     /// `launched`: сторож только что запущен из основного потока (диалог пароля), осталось дождаться его.
-    func connect(_ p: Profile, launched: Bool) -> String? {
+    func connect(_ p: Profile, launched: Bool, physicalEthernet: PhysicalEthernet? = nil) -> String? {
         if launched || !helperAlive() {
             if !launched, let e = launchHelper() { return e }
             if let e = waitUntilReadyToListen() { return e }
         }
-        return send { HelperRequest(apply: p, seq: $0) }
+        return send { HelperRequest(apply: p, seq: $0, physicalEthernet: physicalEthernet) }
     }
 
     func disconnect() -> String? { send { HelperRequest(cmd: .teardown, seq: $0) } }
+    func detachEthernet() -> String? { send { HelperRequest(cmd: .detachEthernet, seq: $0) } }
 
     /// Штатное завершение: сторож разбирает интерфейсы и сам выходит.
     func shutdown() {
